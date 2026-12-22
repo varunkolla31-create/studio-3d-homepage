@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { ProjectItem, WorkCategory } from '../data/projects';
 import { CharacterRig } from './CharacterRig';
 import { HelixGallery } from './HelixGallery';
@@ -7,12 +11,15 @@ export interface SceneCallbacks {
   onHoverProject: (project: ProjectItem | null, clientX: number, clientY: number) => void;
   onSelectProject: (project: ProjectItem) => void;
   onScrollChange: (hasScrolled: boolean) => void;
+  onGlbLoaded?: (fileName: string) => void;
 }
 
 export class StudioScene {
   private readonly container: HTMLElement;
   private readonly callbacks: SceneCallbacks;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly character: CharacterRig;
@@ -38,9 +45,11 @@ export class StudioScene {
 
   private isDragging = false;
   private dragStartY = 0;
+  private dragStartX = 0;
   private dragMoved = false;
 
   private zeroGravity = false;
+  private targetBloomStrength = 0;
   private animFrameId = 0;
   private lastTime = performance.now();
   private elapsed = 0;
@@ -56,7 +65,7 @@ export class StudioScene {
     const height = container.clientHeight || window.innerHeight;
 
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 60);
-    this.camera.position.set(0, 0.15, 7.6);
+    this.camera.position.set(0, 0.12, 7.7);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -66,13 +75,25 @@ export class StudioScene {
     this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     container.appendChild(this.renderer.domElement);
 
-    this.ambientLight = new THREE.AmbientLight('#ffffff', 1.25);
+    // WebGL Post-Processing Pipeline (UnrealBloom ramps up smoothly in Zero Gravity)
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.0, // strength: 0 in crisp white light mode, 0.42 in dark Zero Gravity mode
+      0.55,
+      0.62
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
+    this.ambientLight = new THREE.AmbientLight('#ffffff', 1.3);
     this.scene.add(this.ambientLight);
 
-    this.keyLight = new THREE.DirectionalLight('#ffffff', 1.8);
+    this.keyLight = new THREE.DirectionalLight('#ffffff', 1.75);
     this.keyLight.position.set(3.5, 5.5, 6.0);
     this.scene.add(this.keyLight);
 
@@ -102,20 +123,20 @@ export class StudioScene {
   }
 
   private createAirParticles(): THREE.Points {
-    const count = 90;
+    const count = 110;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 12;
-      positions[i * 3 + 1] = (Math.random() - 0.5) * 9;
+      positions[i * 3] = (Math.random() - 0.5) * 12.5;
+      positions[i * 3 + 1] = (Math.random() - 0.5) * 9.5;
       positions[i * 3 + 2] = (Math.random() - 0.5) * 8 - 1;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.PointsMaterial({
       color: '#888b96',
-      size: 0.032,
+      size: 0.036,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.34,
     });
     return new THREE.Points(geo, mat);
   }
@@ -127,7 +148,25 @@ export class StudioScene {
     this.container.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointerup', this.handlePointerUp);
     this.container.addEventListener('click', this.handleClick);
+    window.addEventListener('dragover', this.handleDragOver);
+    window.addEventListener('drop', this.handleDrop);
   }
+
+  private handleDragOver = (e: DragEvent): void => {
+    e.preventDefault();
+  };
+
+  private handleDrop = (e: DragEvent): void => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.glb') || file.name.toLowerCase().endsWith('.gltf')) {
+      const objectUrl = URL.createObjectURL(file);
+      this.character.loadGlbFromUrl(objectUrl, () => {
+        this.callbacks.onGlbLoaded?.(file.name);
+      });
+    }
+  };
 
   private handleResize = (): void => {
     const width = this.container.clientWidth || window.innerWidth;
@@ -136,6 +175,7 @@ export class StudioScene {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.composer.setSize(width, height);
   };
 
   private handleWheel = (e: WheelEvent): void => {
@@ -157,9 +197,12 @@ export class StudioScene {
 
     if (this.isDragging) {
       const dy = e.clientY - this.dragStartY;
-      if (Math.abs(dy) > 4) this.dragMoved = true;
+      const dx = e.clientX - this.dragStartX;
+      if (Math.abs(dy) > 4 || Math.abs(dx) > 4) this.dragMoved = true;
       this.scrollTarget -= dy * 0.0055;
+      this.character.addOrbitSpin(dx * 0.006);
       this.dragStartY = e.clientY;
+      this.dragStartX = e.clientX;
       if (!this.hasScrolledOnce) {
         this.hasScrolledOnce = true;
         this.callbacks.onScrollChange(true);
@@ -171,6 +214,7 @@ export class StudioScene {
     this.isDragging = true;
     this.dragMoved = false;
     this.dragStartY = e.clientY;
+    this.dragStartX = e.clientX;
   };
 
   private handlePointerUp = (): void => {
@@ -191,6 +235,7 @@ export class StudioScene {
     const figHits = this.raycaster.intersectObject(this.character.figureMesh, false);
     if (figHits.length > 0) {
       this.character.triggerShockwave();
+      this.gallery.blastOutward();
     }
   };
 
@@ -200,12 +245,13 @@ export class StudioScene {
 
   public setZeroGravity(enabled: boolean): void {
     this.zeroGravity = enabled;
+    this.targetBloomStrength = enabled ? 0.42 : 0.0;
     this.character.setZeroGravity(enabled);
     this.gallery.setZeroGravity(enabled);
 
     const pMat = this.particles.material as THREE.PointsMaterial;
     pMat.color.set(enabled ? '#00f0b5' : '#888b96');
-    pMat.opacity = enabled ? 0.6 : 0.32;
+    pMat.opacity = enabled ? 0.72 : 0.32;
   }
 
   private animate = (): void => {
@@ -224,8 +270,8 @@ export class StudioScene {
     this.mouseWorld.set(this.smoothMouse.x * 4.2, this.smoothMouse.y * 2.6, 1.2);
 
     this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, this.smoothMouse.x * 0.55, delta * 3.5);
-    this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, 0.15 + this.smoothMouse.y * 0.35, delta * 3.5);
-    this.camera.lookAt(0, 0.05, 0);
+    this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, 0.12 + this.smoothMouse.y * 0.35, delta * 3.5);
+    this.camera.lookAt(0, 0.04, 0);
 
     const { colorA, colorB } = this.gallery.update(
       this.elapsed,
@@ -243,7 +289,7 @@ export class StudioScene {
     const airSpeed = (this.zeroGravity ? 0.35 : 1.15) + Math.abs(this.scrollVelocity) * 0.6;
     for (let i = 0; i < posAttr.count; i++) {
       let y = posAttr.getY(i) + airSpeed * delta;
-      if (y > 4.5) y = -4.5;
+      if (y > 4.7) y = -4.7;
       posAttr.setY(i, y);
     }
     posAttr.needsUpdate = true;
@@ -258,7 +304,13 @@ export class StudioScene {
       this.callbacks.onHoverProject(hoveredProject, this.pointerClientX, this.pointerClientY);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // Smoothly ramp bloom post-processing in Zero Gravity dark mode; use crisp direct render in pure white light mode
+    this.bloomPass.strength += (this.targetBloomStrength - this.bloomPass.strength) * Math.min(1, delta * 4.5);
+    if (this.bloomPass.strength > 0.01) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   public dispose(): void {
@@ -269,11 +321,14 @@ export class StudioScene {
     this.container.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointerup', this.handlePointerUp);
     this.container.removeEventListener('click', this.handleClick);
+    window.removeEventListener('dragover', this.handleDragOver);
+    window.removeEventListener('drop', this.handleDrop);
 
     this.character.dispose();
     this.gallery.dispose();
     this.particles.geometry.dispose();
     (this.particles.material as THREE.Material).dispose();
+    this.composer.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

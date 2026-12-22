@@ -1,20 +1,21 @@
 import * as THREE from 'three';
 import gsap from 'gsap';
 import { PROJECTS, type ProjectItem, type WorkCategory } from '../data/projects';
-import { getProjectTexture } from '../utils/posterTextures';
+import { getProjectTexture, type LiveCardTexture } from '../utils/posterTextures';
 
 interface CardEntity {
   project: ProjectItem;
   mesh: THREE.Mesh;
   material: THREE.MeshStandardMaterial;
+  liveTexture: LiveCardTexture;
   accentColor: THREE.Color;
-  baseScale: THREE.Vector3;
   zgPos: THREE.Vector3;
   zgVel: THREE.Vector3;
   zgRotVel: THREE.Vector3;
   phase: number;
   visibleInFilter: boolean;
   filterAlpha: number;
+  wasHovered: boolean;
 }
 
 export class HelixGallery {
@@ -24,7 +25,6 @@ export class HelixGallery {
   private zeroGravity = false;
   private zgBlend = 0;
   private hoveredCard: CardEntity | null = null;
-  private activeCategory: WorkCategory = 'ALL';
 
   private readonly tmpVec = new THREE.Vector3();
   private readonly tmpColorA = new THREE.Color('#ff295e');
@@ -36,7 +36,7 @@ export class HelixGallery {
 
   private buildCards(): void {
     PROJECTS.forEach((project, idx) => {
-      const { texture } = getProjectTexture(project);
+      const liveTexture = getProjectTexture(project);
       const width = project.aspect === 'landscape' ? 1.82 : project.aspect === 'square' ? 1.38 : 1.18;
       const height = project.aspect === 'landscape' ? 1.06 : project.aspect === 'square' ? 1.38 : 1.62;
 
@@ -50,12 +50,14 @@ export class HelixGallery {
       geo.computeVertexNormals();
 
       const material = new THREE.MeshStandardMaterial({
-        map: texture,
+        map: liveTexture.texture,
         roughness: 0.28,
         metalness: 0.06,
         side: THREE.DoubleSide,
         transparent: true,
         opacity: 1,
+        emissive: new THREE.Color(project.accentHex),
+        emissiveIntensity: 0,
       });
 
       const mesh = new THREE.Mesh(geo, material);
@@ -63,7 +65,7 @@ export class HelixGallery {
 
       const angle = (idx / PROJECTS.length) * Math.PI * 4;
       const initPos = new THREE.Vector3(
-        Math.cos(angle) * 2.8,
+        Math.cos(angle) * 2.85,
         (idx - PROJECTS.length / 2) * 0.55,
         Math.sin(angle) * 2.2
       );
@@ -75,8 +77,8 @@ export class HelixGallery {
         project,
         mesh,
         material,
+        liveTexture,
         accentColor: new THREE.Color(project.accentHex),
-        baseScale: new THREE.Vector3(1, 1, 1),
         zgPos: initPos.clone(),
         zgVel: new THREE.Vector3(
           (Math.random() - 0.5) * 0.85,
@@ -91,12 +93,12 @@ export class HelixGallery {
         phase: idx * 1.17,
         visibleInFilter: true,
         filterAlpha: 1,
+        wasHovered: false,
       });
     });
   }
 
   public setCategory(category: WorkCategory): void {
-    this.activeCategory = category;
     this.cards.forEach((card) => {
       const matches = category === 'ALL' || card.project.category === category;
       card.visibleInFilter = matches;
@@ -130,6 +132,13 @@ export class HelixGallery {
     });
   }
 
+  public blastOutward(): void {
+    this.cards.forEach((card) => {
+      const dir = card.mesh.position.clone().normalize();
+      card.zgVel.addScaledVector(dir, 2.4);
+    });
+  }
+
   public setHoveredMesh(mesh: THREE.Object3D | null): ProjectItem | null {
     const found = mesh
       ? this.cards.find((c) => c.mesh === mesh && c.visibleInFilter) ?? null
@@ -150,8 +159,8 @@ export class HelixGallery {
   ): { colorA: THREE.Color; colorB: THREE.Color } {
     const dt = Math.min(delta, 0.05);
     const total = this.cards.length;
-    const radiusX = 2.85;
-    const radiusZ = 2.15;
+    const radiusX = 2.95;
+    const radiusZ = 2.25;
     const verticalSpan = 7.4;
 
     let closestFrontDist = Infinity;
@@ -160,6 +169,21 @@ export class HelixGallery {
     let secondCard = this.cards[1];
 
     this.cards.forEach((card, idx) => {
+      const isHovered = this.hoveredCard === card;
+
+      // Drive live 60fps animated motion-reel texture while hovered (and reset cleanly when unhovered)
+      if (isHovered) {
+        card.liveTexture.renderFrame(elapsed, true);
+        card.wasHovered = true;
+      } else if (card.wasHovered) {
+        card.liveTexture.renderFrame(0, false);
+        card.wasHovered = false;
+      }
+
+      // Subtle bloom-ready emissive lift on hover
+      const targetEmissive = isHovered ? (this.zeroGravity ? 0.24 : 0.08) : 0;
+      card.material.emissiveIntensity += (targetEmissive - card.material.emissiveIntensity) * Math.min(1, dt * 8);
+
       const rawT = ((idx / total + scrollProgress * 0.14) % 1 + 1) % 1;
       const centered = rawT - 0.5;
       const theta = centered * Math.PI * 3.6 + elapsed * 0.16;
@@ -200,10 +224,10 @@ export class HelixGallery {
         }
 
         const centerDist = Math.hypot(card.zgPos.x, card.zgPos.z);
-        if (centerDist < 1.35) {
+        if (centerDist < 1.5) {
           const repelAngle = Math.atan2(card.zgPos.z, card.zgPos.x);
-          card.zgPos.x = Math.cos(repelAngle) * 1.35;
-          card.zgPos.z = Math.sin(repelAngle) * 1.35;
+          card.zgPos.x = Math.cos(repelAngle) * 1.5;
+          card.zgPos.z = Math.sin(repelAngle) * 1.5;
         }
       }
 
@@ -239,7 +263,6 @@ export class HelixGallery {
       const edgeFade = this.zeroGravity
         ? 1
         : THREE.MathUtils.smoothstep(0.52 - Math.abs(centered), 0.0, 0.16);
-      const isHovered = this.hoveredCard === card;
 
       card.material.opacity = THREE.MathUtils.clamp(
         edgeFade * card.filterAlpha * (isHovered ? 1 : 0.96),
@@ -247,7 +270,7 @@ export class HelixGallery {
         1
       );
 
-      const targetScale = (isHovered ? 1.13 : 1.0) * (0.72 + card.filterAlpha * 0.28);
+      const targetScale = (isHovered ? 1.15 : 1.0) * (0.72 + card.filterAlpha * 0.28);
       card.mesh.scale.lerp(
         this.tmpVec.set(targetScale, targetScale, targetScale),
         Math.min(1, dt * 10)
