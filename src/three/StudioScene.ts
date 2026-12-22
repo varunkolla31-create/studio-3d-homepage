@@ -186,6 +186,11 @@ export class StudioScene {
       if (hovered) {
         this.callbacks.onSelectProject(hovered);
       }
+      return;
+    }
+    const figHits = this.raycaster.intersectObject(this.character.figureMesh, false);
+    if (figHits.length > 0) {
+      this.character.triggerShockwave();
     }
   };
 
